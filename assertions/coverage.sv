@@ -58,6 +58,15 @@ module coverage #(
     end
   end
 
+  // ── Derived bus-op code for the transition x bus-op cross ─────────────
+  logic [1:0] busop_code;
+  always_comb begin
+    if      (bus_rdx_valid)  busop_code = 2'd1;  // BUS_RDX
+    else if (bus_upgr_valid) busop_code = 2'd2;  // BUS_UPGR
+    else if (bus_wb_valid)   busop_code = 2'd3;  // BUS_WB
+    else                     busop_code = 2'd0;  // BUS_RD / none
+  end
+
   // ── Coverage Groups ──────────────────────────────────────────────────
 
   // All 4 MESI states in L1_0
@@ -178,7 +187,25 @@ module coverage #(
     }
   endgroup
 
+  // MESI state transition x bus operation (the key DV cross: which bus op
+  // accompanies each MESI arc). Sampled for L1_0.
+  covergroup cg_trans_x_busop @(posedge clk);
+    option.name = "MESI_Transition_x_BusOp";
+    cp_prev: coverpoint prev_l0_state {
+      bins I = {ST_I}; bins S = {ST_S}; bins E = {ST_E}; bins M = {ST_M};
+    }
+    cp_curr: coverpoint l0_state_samp {
+      bins I = {ST_I}; bins S = {ST_S}; bins E = {ST_E}; bins M = {ST_M};
+    }
+    cp_op: coverpoint busop_code {
+      bins RD = {2'd0}; bins RDX = {2'd1}; bins UPGR = {2'd2}; bins WB = {2'd3};
+    }
+    // Cross of the MESI arc with the bus op in flight.
+    cp_arc_x_op: cross cp_prev, cp_curr, cp_op;
+  endgroup
+
   // ── Instantiate covergroups ──────────────────────────────────────────
+  cg_trans_x_busop   cov_trans_x_op  = new();
   cg_l0_states       cov_l0_states   = new();
   cg_l1_states       cov_l1_states   = new();
   cg_l0_transitions  cov_l0_trans    = new();
@@ -190,6 +217,7 @@ module coverage #(
   // ── Coverage report at end of simulation ────────────────────────────
   final begin
     $display("\n=== Functional Coverage Report ===");
+    $display("Transition x BusOp: %0.1f%%", cov_trans_x_op.get_coverage());
     $display("L1_0 States:      %0.1f%%", cov_l0_states.get_coverage());
     $display("L1_1 States:      %0.1f%%", cov_l1_states.get_coverage());
     $display("L1_0 Transitions: %0.1f%%", cov_l0_trans.get_coverage());

@@ -37,3 +37,13 @@ xsim.dir/
 build/
 dist/
 
+# ModelSim / Questa simulation work dirs
+sim_c/
+sim_bugs/
+verif/inj_work/
+verif/seed_work/
+work/
+transcript
+vsim.wlf
+modelsim.ini
+

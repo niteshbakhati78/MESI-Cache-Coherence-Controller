@@ -238,6 +238,9 @@ module tb_coherence_system;
     cpu0_req  = 1'b0; cpu0_we = 1'b0; cpu0_addr = '0; cpu0_wdata = '0;
     cpu1_req  = 1'b0; cpu1_we = 1'b0; cpu1_addr = '0; cpu1_wdata = '0;
     repeat(4) tick();
+    // Zero-initialise shared L2 so read-before-write data is defined (0) rather
+    // than X. Without this, test 3.1's r0==r1 compares X==X -> unknown -> fail.
+    for (int i = 0; i < 256; i++) dut.l2.mem[i] = '0;
     rst_n = 1'b1;
     repeat(2) tick();
 

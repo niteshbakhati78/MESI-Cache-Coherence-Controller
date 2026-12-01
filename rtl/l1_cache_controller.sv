@@ -142,7 +142,12 @@ module l1_cache_controller #(
   assign cpu_victim_way = lru_bit[cpu_set];
 
   logic victim_dirty;
+`ifdef INJECT_DROP_WB
+  // Bug injection: never write back a dirty victim (dropped writeback).
+  assign victim_dirty = 1'b0;
+`else
   assign victim_dirty = (state_arr[cpu_set][cpu_victim_way] == ST_M);
+`endif
 
   // ── Snoop address decode ───────────────────────────────────────────────
   logic [WOFF_BITS-1:0] snp_woff;
@@ -260,33 +265,13 @@ module l1_cache_controller #(
       end
     end else begin
 
-      // ── Priority 1: Snoop updates ──────────────────────────────────────
-      // Snoops happen while another core holds the bus; this cache is idle.
-      if (snoop_valid && (snp_hit_w0 || snp_hit_w1)) begin
-        unique case (snoop_op)
-          OP_RD: begin
-            // M→S, E→S (clean downgrade)
-            if (snp_state == ST_M || snp_state == ST_E)
-              state_arr[snp_set][snp_way] <= ST_S;
-            // S stays S
-          end
-          OP_RDX: begin
-            // All states → I
-            state_arr[snp_set][snp_way] <= ST_I;
-            tag_arr[snp_set][snp_way]   <= '0;
-          end
-          OP_UPGR: begin
-            // S → I (other sharers must invalidate)
-            if (snp_state == ST_S) begin
-              state_arr[snp_set][snp_way] <= ST_I;
-              tag_arr[snp_set][snp_way]   <= '0;
-            end
-          end
-          default: begin end
-        endcase
-      end
-
-      // ── Priority 2: FSM state transitions + cache array updates ───────
+      // ── FSM state transitions + cache array updates ───────────────────
+      // NOTE: snoop updates are applied AFTER this block (see end of always_ff)
+      // so that a snoop invalidation/downgrade always wins over a coincident
+      // CPU-side state write to the same line. This fixes the snoop/FSM
+      // write-after-write race (BUG-1, see docs/BUGS_FOUND.md): previously the
+      // snoop block ran first and the FSM's later nonblocking write silently
+      // overrode it, leaving a BusRDX-snooped line Modified instead of Invalid.
       unique case (fsm_state)
 
         FSM_IDLE: begin
@@ -355,11 +340,24 @@ module l1_cache_controller #(
         FSM_MISS_BUS: begin
           if (bus_ack) begin
             if (r_req_op == OP_UPGR) begin
-              // S→M upgrade: update state in cache, go ack CPU
-              state_arr[r_set][r_hit_way] <= ST_M;
-              data_arr[r_set][r_hit_way][r_woff * WORD_W +: WORD_W] <= r_cpu_wdata;
-              lru_bit[r_set] <= ~r_hit_way;
-              fsm_state <= FSM_HIT_ACK;
+              // S→M upgrade. BUG-3 fix: a concurrent BusUpgr/BusRDX from the
+              // other core may have invalidated our line while this upgrade was
+              // in flight. Only complete the S→M upgrade if we STILL hold the
+              // line in Shared; otherwise re-acquire it with read-for-ownership
+              // (BUS_RDX) into the same way instead of silently becoming M
+              // (which produced a dual-Modified line — see docs/BUGS_FOUND.md).
+              if (state_arr[r_set][r_hit_way] == ST_S &&
+                  tag_arr[r_set][r_hit_way] == r_tag) begin
+                state_arr[r_set][r_hit_way] <= ST_M;
+                data_arr[r_set][r_hit_way][r_woff * WORD_W +: WORD_W] <= r_cpu_wdata;
+                lru_bit[r_set] <= ~r_hit_way;
+                fsm_state <= FSM_HIT_ACK;
+              end else begin
+                // Lost the line during the upgrade: redo as BUS_RDX.
+                r_req_op     <= OP_RDX;
+                r_victim_way <= r_hit_way;   // way is now Invalid; refill it
+                fsm_state    <= FSM_MISS_BUS;
+              end
             end else begin
               // RD or RDX: capture fill data, go to FILL
               r_fill_data   <= bus_rdata;
@@ -378,7 +376,12 @@ module l1_cache_controller #(
             data_arr[r_set][r_victim_way][r_woff * WORD_W +: WORD_W] <= r_cpu_wdata;
             state_arr[r_set][r_victim_way] <= ST_M;
           end else begin
+`ifdef INJECT_FILL_ALWAYS_E
+            // Bug injection: grant Exclusive even when a sharer exists.
+            state_arr[r_set][r_victim_way] <= ST_E;
+`else
             state_arr[r_set][r_victim_way] <= r_fill_shared ? ST_S : ST_E;
+`endif
           end
           lru_bit[r_set] <= ~r_victim_way;
           fsm_state <= FSM_IDLE;
@@ -386,6 +389,41 @@ module l1_cache_controller #(
 
         default: fsm_state <= FSM_IDLE;
       endcase
+
+      // ── Snoop updates (applied LAST → highest priority) ────────────────
+      // Placed after the FSM case so that if a snoop targets the same line the
+      // FSM is writing this cycle, the snoop's nonblocking assignment is the
+      // final one and wins. Fixes BUG-1: a BusRDX snoop coincident with an
+      // E→M write-hit upgrade previously left the line Modified instead of
+      // Invalid (producing dual-Modified across caches). See docs/BUGS_FOUND.md.
+      if (snoop_valid && (snp_hit_w0 || snp_hit_w1)) begin
+        unique case (snoop_op)
+          OP_RD: begin
+            // M→S, E→S (clean downgrade); S stays S
+`ifndef INJECT_SNOOP_RD_NODOWNGRADE
+            if (snp_state == ST_M || snp_state == ST_E)
+              state_arr[snp_set][snp_way] <= ST_S;
+`endif
+            // INJECT_SNOOP_RD_NODOWNGRADE: line wrongly stays M/E after BusRD
+          end
+          OP_RDX: begin
+            // All states → I
+`ifndef INJECT_BUSRDX_NOINV
+            state_arr[snp_set][snp_way] <= ST_I;
+            tag_arr[snp_set][snp_way]   <= '0;
+`endif
+            // INJECT_BUSRDX_NOINV: sharer wrongly not invalidated on BusRDX
+          end
+          OP_UPGR: begin
+            // S → I (other sharers must invalidate)
+            if (snp_state == ST_S) begin
+              state_arr[snp_set][snp_way] <= ST_I;
+              tag_arr[snp_set][snp_way]   <= '0;
+            end
+          end
+          default: begin end
+        endcase
+      end
     end
   end
 

@@ -213,6 +213,28 @@ module mesi_sva #(
     end
   endgenerate
 
+  // ── Assertion 6: All lines Invalid after reset ─────────────────────────
+  // While in reset, every line in both caches must be Invalid on the next edge
+  // (the RTL clears state_arr synchronously under !rst_n).
+  generate
+    genvar ri, riw;
+    for (ri = 0; ri < NUM_SETS; ri++) begin : a6_sets
+      for (riw = 0; riw < NUM_WAYS; riw++) begin : a6_ways
+        property l0_inv_after_reset;
+          @(posedge clk) (!rst_n) |=> (l0_state[ri][riw] == ST_I);
+        endproperty
+        L0_INV_RST: assert property (l0_inv_after_reset)
+          else $error("[SVA FAIL] L1_0 line not Invalid after reset: set=%0d way=%0d", ri, riw);
+
+        property l1_inv_after_reset;
+          @(posedge clk) (!rst_n) |=> (l1_state[ri][riw] == ST_I);
+        endproperty
+        L1_INV_RST: assert property (l1_inv_after_reset)
+          else $error("[SVA FAIL] L1_1 line not Invalid after reset: set=%0d way=%0d", ri, riw);
+      end
+    end
+  endgenerate
+
 endmodule
 
 

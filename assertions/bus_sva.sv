@@ -76,4 +76,22 @@ module bus_sva #(
   IDLE_AFTER_RST: assert property (idle_after_reset)
     else $error("[SVA BUS FAIL] Arbiter not in IDLE after reset");
 
+  // ── Assertion: bounded fairness / anti-starvation under contention ─────
+  // If one core is granted while the other is also requesting, round-robin
+  // must serve the waiting core within 60 cycles. A tighter bound than the
+  // 200-cycle liveness above; targets arbiter starvation (e.g. BUG-2).
+  property l0_not_starved;
+    @(posedge clk) disable iff (!rst_n)
+    (l1_gnt && l0_req) |-> ##[1:60] l0_gnt;
+  endproperty
+  L0_FAIRNESS: assert property (l0_not_starved)
+    else $error("[SVA BUS FAIL] L0 starved under contention (>60 cyc) at %0t", $time);
+
+  property l1_not_starved;
+    @(posedge clk) disable iff (!rst_n)
+    (l0_gnt && l1_req) |-> ##[1:60] l1_gnt;
+  endproperty
+  L1_FAIRNESS: assert property (l1_not_starved)
+    else $error("[SVA BUS FAIL] L1 starved under contention (>60 cyc) at %0t", $time);
+
 endmodule

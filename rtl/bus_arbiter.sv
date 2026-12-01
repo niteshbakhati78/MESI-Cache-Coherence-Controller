@@ -138,11 +138,22 @@ module bus_arbiter #(
 
     unique case (arb_state)
       ARB_IDLE: begin
-        // Combinational grant pulse: assert for 1 cycle when a request is seen
-        if (l0_req && (!l1_req || last_grant == 1'b0))
+        // Combinational grant pulse: assert for 1 cycle when a request is seen.
+        // On simultaneous requests, round-robin gives the turn to whichever
+        // core was NOT last granted. last_grant==1 means L1 was last, so L0
+        // wins. This condition must match r_winner / the capture mux below
+        // (BUG-2: it previously used last_grant==0, granting L0 while r_winner
+        // selected L1 — misrouting the ack/data. See docs/BUGS_FOUND.md).
+`ifdef INJECT_DUAL_GRANT
+        // Bug injection: grant both cores at once (loses mutual exclusion).
+        if (l0_req) l0_gnt = 1'b1;
+        if (l1_req) l1_gnt = 1'b1;
+`else
+        if (l0_req && (!l1_req || last_grant == 1'b1))
           l0_gnt = 1'b1;
         else if (l1_req)
           l1_gnt = 1'b1;
+`endif
       end
 
       ARB_SNOOP: begin
@@ -228,8 +239,9 @@ module bus_arbiter #(
             else                                           r_winner <= 1'b0;
 
             // Capture request from winner
-            // (must use combinational mux since r_winner set above)
-            if (l0_req && (!l1_req || last_grant == 0)) begin
+            // (must use combinational mux since r_winner set above; the
+            // condition must agree with r_winner and the grant above — BUG-2)
+            if (l0_req && (!l1_req || last_grant == 1'b1)) begin
               r_op    <= l0_op;
               r_addr  <= l0_addr;
               r_wdata <= l0_wdata;
@@ -285,7 +297,11 @@ module bus_arbiter #(
 
           if (snp_dirty) begin
             // Dirty intervention: write snoop data to L2, then respond
+`ifdef INJECT_STALE_INTERVENTION
+            r_fill_data <= '0;       // bug injection: supply stale data
+`else
             r_fill_data <= snp_data; // use intervention data, not L2
+`endif
             arb_state   <= ARB_SNOOP_WB;
             l2_cnt      <= L2_LATENCY[($clog2(L2_LATENCY+1))-1:0] - 1;
           end else if (r_op == OP_UPGR) begin
